@@ -2,7 +2,6 @@ package app.playsift.spotify
 
 import java.text.NumberFormat
 import java.time.Instant
-import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
@@ -34,8 +33,8 @@ fun readyToCarryOnText(pause: SendPause, locale: Locale = Locale.getDefault()): 
 }
 
 private fun dayWord(resumeAt: Instant, now: Instant, zone: ZoneId, locale: Locale): String {
-    val resumeDay = LocalDate.ofInstant(resumeAt, zone)
-    val today = LocalDate.ofInstant(now, zone)
+    val resumeDay = resumeAt.atZone(zone).toLocalDate()
+    val today = now.atZone(zone).toLocalDate()
     return when (resumeDay) {
         today -> "today"
         today.plusDays(1) -> "tomorrow"
