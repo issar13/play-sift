@@ -12,6 +12,15 @@ interface SpotifyDao {
     @Upsert
     suspend fun upsertMatch(entry: SpotifyMatchEntry)
 
+    @Query("SELECT * FROM spotify_miss")
+    suspend fun allMisses(): List<SpotifyMissEntry>
+
+    @Upsert
+    suspend fun upsertMiss(entry: SpotifyMissEntry)
+
+    @Query("DELETE FROM spotify_miss WHERE folderPath = :folderPath AND fileName = :fileName AND cueTitle = :cueTitle")
+    suspend fun deleteMiss(folderPath: String, fileName: String, cueTitle: String)
+
     @Query("SELECT * FROM spotify_playlist WHERE accountId = :accountId AND sourceKey = :sourceKey")
     suspend fun playlistFor(accountId: String, sourceKey: String): SpotifyPlaylistEntry?
 

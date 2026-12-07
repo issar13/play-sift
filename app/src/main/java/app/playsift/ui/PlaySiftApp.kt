@@ -243,6 +243,7 @@ fun PlaySiftApp(viewModel: LibraryViewModel, spotifyViewModel: SpotifyViewModel)
         onPlaylistNameChange = spotifyViewModel::setPlaylistName,
         onSend = startSend,
         onCancelSend = spotifyViewModel::cancelSend,
+        onCarryOn = spotifyViewModel::carryOn,
         onConfirmUnsure = spotifyViewModel::confirmUnsure,
         onSkipUnsure = spotifyViewModel::skipUnsure,
         onOpenPlaylist = openPlaylist,

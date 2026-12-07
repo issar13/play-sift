@@ -2,6 +2,8 @@ package app.playsift.spotify
 
 import app.playsift.player.PlayerPlaylists
 import app.playsift.player.PlayerTrack
+import java.time.Clock
+import java.time.Duration
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
 
@@ -15,28 +17,59 @@ class SendRunner(
     private val matcher: SongMatcher,
     private val publisher: PlaylistPublisher,
     private val playerPlaylists: PlayerPlaylists,
+    private val clock: Clock,
     private val loadMergedTracks: suspend () -> List<PlayerTrack>,
 ) {
-    /** A failure becomes a [SavedSend] with a message; a cancellation is passed on so matches found so far stay cached. */
+    /**
+     * A failure becomes a [SavedSend] with a message, and a 429 that could not be waited out becomes a [SavedSend] with a [SendPause];
+     * a cancellation is passed on so matches found so far stay cached.
+     */
     suspend fun run(
         request: SendRequest,
         onProgress: suspend (done: Int, total: Int) -> Unit,
         onPublishing: suspend () -> Unit,
         onRateLimitWait: suspend (seconds: Long) -> Unit,
-    ): SavedSend =
-        try {
-            withContext(RateLimitWaitHook(onRateLimitWait)) { send(request, onProgress, onPublishing) }
+    ): SavedSend {
+        val lookedUp = LookedUpSoFar()
+        return try {
+            withContext(RateLimitWaitHook(onRateLimitWait) + SendPace()) { send(request, lookedUp, onProgress, onPublishing) }
         } catch (exception: CancellationException) {
             throw exception
+        } catch (exception: SpotifyHttpException) {
+            if (exception.status == STATUS_TOO_MANY_REQUESTS) pausedSend(request, exception, lookedUp) else failedSend(request, failureText(exception))
         } catch (exception: Exception) {
             failedSend(request, failureText(exception))
         }
+    }
 
-    private suspend fun send(request: SendRequest, onProgress: suspend (Int, Int) -> Unit, onPublishing: suspend () -> Unit): SavedSend {
+    /** The songs a send would look up, in send order. */
+    suspend fun tracksForRequest(request: SendRequest): List<PlayerTrack> {
         val source = sourceFor(request.choice, request.topCount, request.playerPlaylistId, request.playerPlaylistName)
         val mergedTracks = if (source == SendSource.TickedSongs) emptyList() else loadMergedTracks()
         val playlistSongIds = if (source is SendSource.PlayerPlaylist) playerPlaylists.songIds(source.playlistId) else emptyList()
-        val report = matcher.match(tracksFor(source, mergedTracks, request.tickedTracks, playlistSongIds), onProgress)
+        return tracksFor(source, mergedTracks, request.tickedTracks, playlistSongIds)
+    }
+
+    /** Written by the send as it goes, so a pause can say how far it got. */
+    private class LookedUpSoFar {
+        var done = 0
+        var total = 0
+    }
+
+    private fun pausedSend(request: SendRequest, exception: SpotifyHttpException, lookedUp: LookedUpSoFar): SavedSend {
+        val waitSeconds = exception.retryAfterSeconds ?: UNKNOWN_RETRY_AFTER_SECONDS
+        val resumeAt = clock.instant().plus(Duration.ofSeconds(waitSeconds)).plus(RESUME_MARGIN)
+        return emptySend(request).copy(pause = SendPause(resumeAt.toEpochMilli(), matched = lookedUp.done, total = lookedUp.total))
+    }
+
+    private suspend fun send(request: SendRequest, lookedUp: LookedUpSoFar, onProgress: suspend (Int, Int) -> Unit, onPublishing: suspend () -> Unit): SavedSend {
+        val source = sourceFor(request.choice, request.topCount, request.playerPlaylistId, request.playerPlaylistName)
+        val tracks = tracksForRequest(request)
+        lookedUp.total = tracks.size
+        val report = matcher.match(tracks) { done, total ->
+            lookedUp.done = done
+            onProgress(done, total)
+        }
         if (report.matched.isEmpty() && report.unsure.isEmpty() && report.notFound.isEmpty()) return failedSend(request, NONE_MATCHED_MESSAGE)
         val name = source.nameFor(request.playlistName)
         val playlist = report.matched.takeIf { it.isNotEmpty() }?.let { matched ->
@@ -55,17 +88,24 @@ class SendRunner(
     }
 }
 
-fun failedSend(request: SendRequest, message: String) =
+fun failedSend(request: SendRequest, message: String) = emptySend(request).copy(failureMessage = message)
+
+private fun emptySend(request: SendRequest) =
     SavedSend(
         choice = request.choice,
         topCount = request.topCount,
         playlistName = request.playlistName,
         result = SendResult(playlist = null, added = emptyList(), skippedUnsure = emptyList(), notFound = emptyList()),
         unsure = emptyList(),
-        failureMessage = message,
         playerPlaylistId = request.playerPlaylistId,
         playerPlaylistName = request.playerPlaylistName,
     )
+
+/** Spotify sent no Retry-After, so assume an hour. */
+private const val UNKNOWN_RETRY_AFTER_SECONDS = 3_600L
+
+/** Added to Retry-After so the resumed run starts after the lockout, not at its edge. */
+private val RESUME_MARGIN: Duration = Duration.ofSeconds(60)
 
 private const val STATUS_UNAUTHORIZED = 401
 private const val STATUS_FORBIDDEN = 403

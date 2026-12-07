@@ -23,6 +23,23 @@ data class SpotifyMatchEntry(
 )
 
 /**
+ * A song whose last Spotify lookup found nothing sure, keyed like [SpotifyMatchEntry]: [isUnsure] is false for not found, true for a close
+ * candidate kept as JSON in [candidateJson]. It is reused for 30 days while the local title, artist and length still agree, so the song is not searched again.
+ */
+@Entity(tableName = "spotify_miss", primaryKeys = ["folderPath", "fileName", "cueTitle"])
+data class SpotifyMissEntry(
+    val folderPath: String,
+    val fileName: String,
+    val cueTitle: String,
+    val localTitle: String,
+    val localArtist: String,
+    val localDurationMillis: Long,
+    val isUnsure: Boolean,
+    val candidateJson: String?,
+    val checkedAt: Instant,
+)
+
+/**
  * The playlist a Spotify account made for one source and name, so sending the same name again replaces its items instead of making a second playlist.
  * [accountId] is the Spotify user id; it is empty for a row saved before playlists were scoped to an account.
  */

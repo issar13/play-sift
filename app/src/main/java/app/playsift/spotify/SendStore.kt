@@ -26,7 +26,7 @@ data class SendRequest(
 
 /**
  * How a send ended. [unsure] songs wait for the user on the result screen and are not in [result] yet.
- * A set [failureMessage] means the send failed and the rest is empty.
+ * A set [failureMessage] means the send failed and the rest is empty; so does a set [pause].
  */
 @Serializable
 data class SavedSend(
@@ -40,6 +40,8 @@ data class SavedSend(
     val playerPlaylistName: String? = null,
     /** Songs Play Sift moved to the trash after this send; they are no longer offered. */
     val movedToTrashIds: Set<Long> = emptySet(),
+    /** Set when Spotify paused the send: the rest of this saved send is empty and the send carries on by itself later. */
+    val pause: SendPause? = null,
 ) {
     val source: SendSource get() = sourceFor(choice, topCount, playerPlaylistId, playerPlaylistName)
 }

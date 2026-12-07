@@ -4,7 +4,11 @@ import app.playsift.history.HistoryKey
 import app.playsift.history.historyKey
 import app.playsift.player.PlayerTrack
 import java.time.Clock
+import java.time.Duration
+import java.time.Instant
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 
 /**
  * Where a playlist's songs come from. [playlistKey] is the remembered playlist for a typed name, so every source keeps one
@@ -64,18 +68,38 @@ data class UnsureSong(val track: PlayerTrack, val candidate: SpotifyTrack)
 
 data class MatchReport(val matched: List<MatchedSong>, val unsure: List<UnsureSong>, val notFound: List<PlayerTrack>)
 
-/** Looks songs up on Spotify, reusing earlier matches from the local cache. */
+/** A song with no sure match is not searched again for this long, unless its title, artist or length changed. */
+private val MISS_LIFETIME: Duration = Duration.ofDays(30)
+
+private val candidateJson = Json { ignoreUnknownKeys = true }
+
+/** What an earlier lookup left behind: matches, and misses that are still young enough to trust. */
+private class RememberedLookups(
+    private val matches: Map<HistoryKey, SpotifyMatchEntry>,
+    private val misses: Map<HistoryKey, SpotifyMissEntry>,
+    private val oldestTrustedCheck: Instant,
+) {
+    fun matchFor(track: PlayerTrack): SpotifyMatchEntry? = matches[track.historyKey()]?.takeIf { it.isFor(track) }
+
+    fun missFor(track: PlayerTrack): SpotifyMissEntry? =
+        misses[track.historyKey()]?.takeIf { it.isFor(track) && it.checkedAt.isAfter(oldestTrustedCheck) }
+
+    fun knows(track: PlayerTrack): Boolean = matchFor(track) != null || missFor(track) != null
+
+    private fun SpotifyMatchEntry.isFor(track: PlayerTrack) =
+        localTitle == track.title && localArtist == track.artist && localDurationMillis == track.durationMillis
+
+    private fun SpotifyMissEntry.isFor(track: PlayerTrack) =
+        localTitle == track.title && localArtist == track.artist && localDurationMillis == track.durationMillis
+}
+
+/** Looks songs up on Spotify, reusing earlier matches and recent misses from the local cache. */
 class SongMatcher(private val api: SpotifyApi, private val dao: SpotifyDao, private val clock: Clock) {
-    /** Only automatic matches and confirmed ones are cached; unsure and missing songs are searched again next time. */
+    /** Matches are cached for good; not found and unsure songs are remembered for 30 days so a repeat send does not search them again. */
     suspend fun match(tracks: List<PlayerTrack>, onProgress: suspend (done: Int, total: Int) -> Unit): MatchReport {
-        val cached = dao.allMatches().associateBy { HistoryKey(it.folderPath, it.fileName, it.cueTitle) }
+        val remembered = rememberedLookups()
         val results = tracks.mapIndexed { index, track ->
-            val cachedMatch = cached[track.historyKey()]?.takeIf { it.isFor(track) }
-            val result = if (cachedMatch != null) {
-                SongResult.Matched(MatchedSong(track, cachedMatch.spotifyUri, cachedMatch.isConfirmedByUser))
-            } else {
-                searchAndCache(track)
-            }
+            val result = resultFromCache(remembered, track) ?: searchAndCache(track)
             onProgress(index + 1, tracks.size)
             result
         }
@@ -86,9 +110,18 @@ class SongMatcher(private val api: SpotifyApi, private val dao: SpotifyDao, priv
         )
     }
 
+    /** How many of [tracks] a send would not need to search: cached matches plus recent misses. One cache read, no network. */
+    suspend fun costFor(tracks: List<PlayerTrack>): SendCost {
+        val remembered = rememberedLookups()
+        val alreadyMatched = tracks.count(remembered::knows)
+        return SendCost(alreadyMatched = alreadyMatched, toLookUp = tracks.size - alreadyMatched)
+    }
+
     /** Records the user's yes to an unsure candidate, so the song is added and never asked about again. */
     suspend fun confirm(unsure: UnsureSong): MatchedSong {
+        val key = unsure.track.historyKey()
         dao.upsertMatch(entryFor(unsure.track, unsure.candidate, isConfirmedByUser = true))
+        dao.deleteMiss(key.folderPath, key.fileName, key.cueTitle)
         return MatchedSong(unsure.track, unsure.candidate.uri, wasConfirmedByUser = true)
     }
 
@@ -100,18 +133,56 @@ class SongMatcher(private val api: SpotifyApi, private val dao: SpotifyDao, priv
         data class Missing(val track: PlayerTrack) : SongResult
     }
 
+    private suspend fun rememberedLookups() =
+        RememberedLookups(
+            matches = dao.allMatches().associateBy { HistoryKey(it.folderPath, it.fileName, it.cueTitle) },
+            misses = dao.allMisses().associateBy { HistoryKey(it.folderPath, it.fileName, it.cueTitle) },
+            oldestTrustedCheck = clock.instant().minus(MISS_LIFETIME),
+        )
+
+    private fun resultFromCache(remembered: RememberedLookups, track: PlayerTrack): SongResult? {
+        val cachedMatch = remembered.matchFor(track)
+        val cachedMiss = remembered.missFor(track)
+        return when {
+            cachedMatch != null -> SongResult.Matched(MatchedSong(track, cachedMatch.spotifyUri, cachedMatch.isConfirmedByUser))
+            cachedMiss == null -> null
+            else -> cachedMiss.candidateJson
+                ?.takeIf { cachedMiss.isUnsure }
+                ?.let { SongResult.Unsure(UnsureSong(track, candidateJson.decodeFromString<SpotifyTrack>(it))) }
+                ?: SongResult.Missing(track)
+        }
+    }
+
     private suspend fun searchAndCache(track: PlayerTrack): SongResult =
         when (val result = matchTrack(track, api.searchTracks(track.title, track.artist))) {
             is MatchResult.Matched -> {
                 dao.upsertMatch(entryFor(track, result.candidate, isConfirmedByUser = false))
                 SongResult.Matched(MatchedSong(track, result.candidate.uri, wasConfirmedByUser = false))
             }
-            is MatchResult.Unsure -> SongResult.Unsure(UnsureSong(track, result.candidate))
-            MatchResult.NotFound -> SongResult.Missing(track)
+            is MatchResult.Unsure -> {
+                dao.upsertMiss(missFor(track, result.candidate))
+                SongResult.Unsure(UnsureSong(track, result.candidate))
+            }
+            MatchResult.NotFound -> {
+                dao.upsertMiss(missFor(track, candidate = null))
+                SongResult.Missing(track)
+            }
         }
 
-    private fun SpotifyMatchEntry.isFor(track: PlayerTrack) =
-        localTitle == track.title && localArtist == track.artist && localDurationMillis == track.durationMillis
+    private fun missFor(track: PlayerTrack, candidate: SpotifyTrack?): SpotifyMissEntry {
+        val key = track.historyKey()
+        return SpotifyMissEntry(
+            folderPath = key.folderPath,
+            fileName = key.fileName,
+            cueTitle = key.cueTitle,
+            localTitle = track.title,
+            localArtist = track.artist,
+            localDurationMillis = track.durationMillis,
+            isUnsure = candidate != null,
+            candidateJson = candidate?.let(candidateJson::encodeToString),
+            checkedAt = clock.instant(),
+        )
+    }
 
     private fun entryFor(track: PlayerTrack, candidate: SpotifyTrack, isConfirmedByUser: Boolean): SpotifyMatchEntry {
         val key = track.historyKey()

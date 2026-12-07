@@ -52,9 +52,12 @@ class SpotifyComponents private constructor(private val context: Context) {
     suspend fun playedSongCount(): Int = loadMergedTracks().count { it.playCount > 0 }
 
     val sendServices: SendServices by lazy {
-        val runner = SendRunner(matcher, publisher, playerPlaylists, ::loadMergedTracks)
-        SendServices(runner, sendStore, SendNotifications(context))
+        SendServices(sendRunner, sendStore, SendNotifications(context), sendScheduler, clock)
     }
+
+    val sendRunner: SendRunner by lazy { SendRunner(matcher, publisher, playerPlaylists, clock, ::loadMergedTracks) }
+
+    suspend fun costOf(request: SendRequest): SendCost = matcher.costFor(sendRunner.tracksForRequest(request))
 
     companion object {
         @Volatile
@@ -81,6 +84,7 @@ fun spotifyViewModelFactory(application: Application): ViewModelProvider.Factory
             store = components.sendStore,
             scheduler = components.sendScheduler,
             playedSongCount = components::playedSongCount,
+            costOf = components::costOf,
             builtInClientId = BuildConfig.SPOTIFY_CLIENT_ID,
         ) as T
     }

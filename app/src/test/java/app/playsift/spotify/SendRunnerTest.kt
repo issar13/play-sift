@@ -17,7 +17,7 @@ class SendRunnerTest {
     private val dao = FakeSpotifyDao()
     private val playerPlaylists = FakePlayerPlaylists()
     private var mergedTrackLoads = 0
-    private val runner = SendRunner(SongMatcher(api, dao, clock), PlaylistPublisher(api, dao), playerPlaylists) {
+    private val runner = SendRunner(SongMatcher(api, dao, clock), PlaylistPublisher(api, dao), playerPlaylists, clock) {
         mergedTrackLoads += 1
         listOf(songTrack(1, title = "One", playCount = 30), songTrack(2, title = "Two", playCount = 20), songTrack(3, title = "Three", playCount = 10))
     }
@@ -134,14 +134,56 @@ class SendRunnerTest {
         assertEquals(listOf(300L), rateLimitWaits)
     }
 
+    private fun lockOutAtSecondSong(retryAfterSeconds: Long?) {
+        api.catalogue = mapOf("One" to listOf(spotifyTrack("One")), "Two" to listOf(spotifyTrack("Two")), "Three" to listOf(spotifyTrack("Three")))
+        api.beforeSearch = { title -> if (title == "Two") throw SpotifyHttpException(429, "locked out", retryAfterSeconds) }
+    }
+
     @Test
-    fun aRateLimitedSendExplainsTheWaitInMinutesRoundedUp() = runTest {
-        api.failure = SpotifyHttpException(429, "slow", retryAfterSeconds = 90)
+    fun theSendRunsAtTheSendingPaceThatSlowsDownAfterRateLimits() = runTest {
+        var paceSeen: SendPace? = null
+        api.beforeSearch = { paceSeen = kotlin.coroutines.coroutineContext[SendPace] }
 
-        val saved = run(sendRequest(tickedTracks = listOf(songTrack(9))))
+        run(sendRequest(tickedTracks = listOf(songTrack(9))))
 
-        assertTrue(saved.failureMessage!!.contains("pause for about 2 minutes"))
-        assertTrue(saved.failureMessage!!.contains("sending again picks up where this stopped"))
+        assertEquals(1_000L, paceSeen!!.gapMilliseconds)
+    }
+
+    @Test
+    fun aLockoutPausesTheSendUntilItEndsPlusAMinuteAndKeepsWhatWasMatched() = runTest {
+        lockOutAtSecondSong(retryAfterSeconds = 84_000)
+
+        val saved = run(sendRequest(SourceChoice.EverythingPlayed, playlistName = "My list"))
+
+        val expectedResumeAt = clock.instant().plusSeconds(84_060).toEpochMilli()
+        assertEquals(SendPause(expectedResumeAt, matched = 1, total = 3), saved.pause)
+        assertNull(saved.failureMessage)
+        assertEquals("My list", saved.playlistName)
+        assertTrue(saved.result.added.isEmpty())
+        assertEquals(setOf("1.mp3"), dao.matches.keys.map { it.second }.toSet())
+        assertTrue(api.createdNames.isEmpty())
+    }
+
+    @Test
+    fun aLockoutWithoutRetryAfterPausesForAnHourPlusAMinute() = runTest {
+        lockOutAtSecondSong(retryAfterSeconds = null)
+
+        val saved = run(sendRequest(SourceChoice.EverythingPlayed))
+
+        assertEquals(clock.instant().plusSeconds(3_660).toEpochMilli(), saved.pause!!.resumeAtEpochMillis)
+    }
+
+    @Test
+    fun aLockoutWhilePublishingPausesWithEverySongMatched() = runTest {
+        api.catalogue = mapOf("One" to listOf(spotifyTrack("One")), "Two" to listOf(spotifyTrack("Two")), "Three" to listOf(spotifyTrack("Three")))
+        val publishLockOut = object : SpotifyApi by api {
+            override suspend fun createPlaylist(name: String): SpotifyPlaylist = throw SpotifyHttpException(429, "locked out", 700)
+        }
+        val publishingRunner = SendRunner(SongMatcher(api, dao, clock), PlaylistPublisher(publishLockOut, dao), playerPlaylists, clock) { listOf(songTrack(1, title = "One", playCount = 3), songTrack(2, title = "Two", playCount = 2)) }
+
+        val saved = publishingRunner.run(sendRequest(SourceChoice.EverythingPlayed), { _, _ -> }, {}, {})
+
+        assertEquals(SendPause(clock.instant().plusSeconds(760).toEpochMilli(), matched = 2, total = 2), saved.pause)
     }
 
     @Test

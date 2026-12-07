@@ -5,9 +5,12 @@ import androidx.work.CoroutineWorker
 import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
+import java.time.Clock
+import java.time.Duration
+import kotlinx.coroutines.flow.first
 
 /** What the worker uses; built once for the app and replaced by fakes in tests through a WorkerFactory. */
-class SendServices(val runner: SendRunner, val store: SendStore, val notifications: SendNotifications)
+class SendServices(val runner: SendRunner, val store: SendStore, val notifications: SendNotifications, val scheduler: SendScheduler, val clock: Clock)
 
 /**
  * Runs one send as a foreground service of type dataSync, so it goes on with the app closed or the screen off.
@@ -25,11 +28,32 @@ class SpotifySendWorker(
 
     override suspend fun doWork(): Result {
         val request = services.store.request() ?: return Result.failure()
-        setForeground(getForegroundInfo())
+        val earlierPause = services.store.saved.first()?.pause
+        try {
+            setForeground(getForegroundInfo())
+        } catch (exception: IllegalStateException) {
+            if (earlierPause == null) throw exception
+            return readyToCarryOn()
+        }
         val saved = services.runner.run(request, onProgress = ::reportProgress, onPublishing = ::reportPublishing, onRateLimitWait = ::reportRateLimitWait)
         services.store.save(saved)
-        services.notifications.showFinished(saved)
+        val pause = saved.pause
+        if (pause == null) {
+            services.notifications.showFinished(saved)
+        } else {
+            services.scheduler.scheduleResume(Duration.between(services.clock.instant(), pause.resumeAt).coerceAtLeast(Duration.ZERO))
+            services.notifications.showPaused(pause)
+        }
         return if (saved.failureMessage == null) Result.success() else Result.failure()
+    }
+
+    /**
+     * Android may refuse to start the foreground service from the background (Android 12 and later). The paused send stays saved,
+     * so the Spotify screen offers Carry on, and a notification says so.
+     */
+    private fun readyToCarryOn(): Result {
+        services.notifications.showReadyToCarryOn()
+        return Result.success()
     }
 
     private suspend fun reportProgress(done: Int, total: Int) {
