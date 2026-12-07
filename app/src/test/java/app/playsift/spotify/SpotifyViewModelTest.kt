@@ -55,7 +55,7 @@ class SpotifyViewModelTest {
         Dispatchers.resetMain()
     }
 
-    private fun viewModel(builtInClientId: String = "built-in", spotifyApi: SpotifyApi = api, playedSongCount: suspend () -> Int = { 42 }): SpotifyViewModel {
+    private fun viewModel(builtInClientId: String = "built-in", spotifyApi: SpotifyApi = api, playedSongCount: suspend () -> Int = { 42 }, costOf: suspend (SendRequest) -> SendCost = { SendCost(0, 0) }): SpotifyViewModel {
         val dataStore = PreferenceDataStoreFactory.create(scope = dataStoreScope) { File(folder.root, "settings.preferences_pb") }
         val clientId = SpotifyClientId(dataStore, builtInClientId)
         val fileSizes = object : FileSizes {
@@ -73,6 +73,7 @@ class SpotifyViewModelTest {
             store = store,
             scheduler = scheduler,
             playedSongCount = playedSongCount,
+            costOf = costOf,
             builtInClientId = builtInClientId,
         )
     }
@@ -525,7 +526,7 @@ class SpotifyViewModelTest {
     @Test
     fun unsureSongsFromABackgroundRunAppearOnTheResultScreen() = runTest(dispatcher) {
         api.catalogue = mapOf("Sure" to listOf(spotifyTrack("Sure")), "Maybe" to listOf(spotifyTrack("Maybe", durationMillis = 90_000)))
-        val runner = SendRunner(SongMatcher(api, dao, clock), PlaylistPublisher(api, dao), FakePlayerPlaylists()) { emptyList() }
+        val runner = SendRunner(SongMatcher(api, dao, clock), PlaylistPublisher(api, dao), FakePlayerPlaylists(), clock) { emptyList() }
         val request = sendRequest(tickedTracks = listOf(songTrack(1, title = "Sure"), songTrack(2, title = "Maybe")))
 
         store.save(runner.run(request, { _, _ -> }, {}, {}))
@@ -913,5 +914,83 @@ class SpotifyViewModelTest {
 
         assertEquals(before, viewModel.state.value.topCountText)
         assertNotNull(viewModel.state.value.message)
+    }
+
+    private val pausedSend = savedSend(playlist = null).copy(pause = SendPause(Instant.parse("2026-11-22T15:40:00Z").toEpochMilli(), matched = 1_520, total = 2_000))
+
+    @Test
+    fun aPausedSendWaitingToCarryOnShowsAsScheduled() = runTest(dispatcher) {
+        store.save(pausedSend)
+        scheduler.workState.value = SendWorkState.Scheduled
+        val viewModel = viewModel()
+        advanceUntilIdle()
+
+        assertEquals(SpotifyStage.Paused(pausedSend.pause!!, isScheduled = true), viewModel.state.value.stage)
+    }
+
+    @Test
+    fun aPausedSendWithNothingQueuedWaitsForCarryOn() = runTest(dispatcher) {
+        store.save(pausedSend)
+        val viewModel = viewModel()
+        advanceUntilIdle()
+
+        assertEquals(SpotifyStage.Paused(pausedSend.pause!!, isScheduled = false), viewModel.state.value.stage)
+    }
+
+    @Test
+    fun cancellingAPausedSendCancelsTheScheduledWorkAndClearsThePause() = runTest(dispatcher) {
+        store.save(pausedSend)
+        scheduler.workState.value = SendWorkState.Scheduled
+        val viewModel = viewModel()
+        advanceUntilIdle()
+
+        viewModel.cancelSend()
+        scheduler.workState.value = SendWorkState.Idle
+        advanceUntilIdle()
+
+        assertEquals(1, scheduler.cancelCount)
+        assertEquals(null, store.saved.first())
+        assertEquals(SpotifyStage.Setup, viewModel.state.value.stage)
+    }
+
+    @Test
+    fun carryOnStartsTheSavedRequestAgain() = runTest(dispatcher) {
+        val request = sendRequest(tickedTracks = listOf(songTrack(1)))
+        store.storedRequest = request
+        store.save(pausedSend)
+        val viewModel = viewModel()
+        advanceUntilIdle()
+
+        viewModel.carryOn()
+        advanceUntilIdle()
+
+        assertEquals(listOf(request), scheduler.startedRequests)
+    }
+
+    @Test
+    fun theCostIsWorkedOutForTheChosenSourceAfterTheCountSettles() = runTest(dispatcher) {
+        val requests = mutableListOf<SendRequest>()
+        val viewModel = viewModel(costOf = { request ->
+            requests += request
+            SendCost(alreadyMatched = request.topCount - 10, toLookUp = 10)
+        })
+        advanceUntilIdle()
+        assertEquals(SendCost(90, 10), viewModel.state.value.cost)
+
+        viewModel.setTopCountText("2")
+        viewModel.setTopCountText("25")
+        advanceUntilIdle()
+
+        assertEquals(SendCost(15, 10), viewModel.state.value.cost)
+        assertEquals(listOf(100, 25), requests.map { it.topCount })
+    }
+
+    @Test
+    fun aFailedCostReadHidesTheCostLine() = runTest(dispatcher) {
+        val viewModel = viewModel(costOf = { throw IllegalStateException("no library access") })
+
+        advanceUntilIdle()
+
+        assertEquals(null, viewModel.state.value.cost)
     }
 }

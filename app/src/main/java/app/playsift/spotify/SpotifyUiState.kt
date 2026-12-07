@@ -24,6 +24,9 @@ sealed interface SpotifyStage {
     ) : SpotifyStage
 
     data class Failed(val message: String) : SpotifyStage
+
+    /** Spotify paused the send. [isScheduled] is true while it is queued to carry on by itself, false when it waits for the Carry on button. */
+    data class Paused(val pause: SendPause, val isScheduled: Boolean) : SpotifyStage
 }
 
 /** The "pick from options" sheet for [track]: loading, then [options] or an [errorMessage]. */
@@ -58,6 +61,8 @@ data class SpotifyUiState(
     val selectedPlayerPlaylistId: Long? = null,
     val isLoadingPlayerPlaylists: Boolean = false,
     val playerPlaylistsError: String? = null,
+    /** What sending the chosen source would cost; null while it is being worked out or cannot be. */
+    val cost: SendCost? = null,
 ) {
     val hasClientId: Boolean get() = !builtInClientIdMissing || clientIdOverride.isNotBlank()
 

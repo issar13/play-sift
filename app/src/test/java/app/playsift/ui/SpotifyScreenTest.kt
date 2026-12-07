@@ -16,7 +16,12 @@ import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import app.playsift.player.PlayerPlaylist
 import app.playsift.player.PlayerTrack
+import app.playsift.spotify.SendCost
+import app.playsift.spotify.SendPause
 import app.playsift.spotify.SendResult
+import app.playsift.spotify.costText
+import app.playsift.spotify.readyToCarryOnText
+import java.time.Instant
 import app.playsift.spotify.SourceChoice
 import app.playsift.spotify.SpotifyPlaylist
 import app.playsift.spotify.songTrack
@@ -60,10 +65,12 @@ class SpotifyScreenTest {
         onClosePicker: () -> Unit = {},
         onConfirmUnsure: (Long) -> Unit = {},
         onSkipUnsure: (Long) -> Unit = {},
+        onCancelSend: () -> Unit = {},
+        onCarryOn: () -> Unit = {},
     ) = SpotifyActions(
         onSignIn = {}, onSignOut = {}, onClientIdChange = {}, onChooseSource = {}, onChoosePlayerPlaylist = {},
         onTopCountTextChange = onTopCountTextChange, onUseAllPlayedCount = onUseAllPlayedCount,
-        onPlaylistNameChange = {}, onSend = {}, onCancelSend = {}, onConfirmUnsure = onConfirmUnsure, onSkipUnsure = onSkipUnsure,
+        onPlaylistNameChange = {}, onSend = {}, onCancelSend = onCancelSend, onCarryOn = onCarryOn, onConfirmUnsure = onConfirmUnsure, onSkipUnsure = onSkipUnsure,
         onOpenPlaylist = {}, onToggleOffered = {}, onSelectAllOffered = {}, onMoveToTrash = {}, onBackToSetup = {},
         onSearchOnSpotify = onSearchOnSpotify, onShareNotFound = onShareNotFound,
         onOpenPicker = onOpenPicker, onPickOption = onPickOption, onClosePicker = onClosePicker,
@@ -308,5 +315,42 @@ class SpotifyScreenTest {
 
         composeRule.onNodeWithText("No songs matched, so no playlist was made").assertIsDisplayed()
         composeRule.onNodeWithText("Not found (1)").assertIsDisplayed()
+    }
+
+    private fun showStage(stage: SpotifyStage, onCancelSend: () -> Unit = {}, onCarryOn: () -> Unit = {}) = composeRule.setContent {
+        SpotifyScreen(state = setupState.copy(stage = stage), isPreparingTrash = false, actions = actions(onCancelSend = onCancelSend, onCarryOn = onCarryOn))
+    }
+
+    private val pause = SendPause(Instant.parse("2026-11-22T15:40:00Z").toEpochMilli(), matched = 1_520, total = 2_000)
+
+    @Test
+    fun theSetupScreenShowsTheCostLine() {
+        showSetup(setupState.copy(cost = SendCost(alreadyMatched = 1_850, toLookUp = 150)))
+
+        composeRule.onNodeWithTag("costText").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText(costText(SendCost(1_850, 150))).assertIsDisplayed()
+    }
+
+    @Test
+    fun aScheduledPauseShowsWhenItCarriesOnAndOnlyCancel() {
+        var cancelled = 0
+        showStage(SpotifyStage.Paused(pause, isScheduled = true), onCancelSend = { cancelled += 1 })
+
+        composeRule.onNodeWithText("Spotify paused your send").assertIsDisplayed()
+        composeRule.onNodeWithTag("pauseText").assertIsDisplayed()
+        composeRule.onNodeWithText("Carry on").assertDoesNotExist()
+        composeRule.onNodeWithText("Cancel").performClick()
+        assertEquals(1, cancelled)
+    }
+
+    @Test
+    fun aPauseThatCouldNotRestartOffersCarryOn() {
+        var carriedOn = 0
+        showStage(SpotifyStage.Paused(pause, isScheduled = false), onCarryOn = { carriedOn += 1 })
+
+        composeRule.onNodeWithText("Carry on").performClick()
+
+        assertEquals(1, carriedOn)
+        composeRule.onNodeWithText(readyToCarryOnText(pause)).assertIsDisplayed()
     }
 }

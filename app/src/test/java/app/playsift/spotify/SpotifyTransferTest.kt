@@ -1,6 +1,7 @@
 package app.playsift.spotify
 
 import java.time.Clock
+import java.time.Duration
 import java.time.Instant
 import java.time.ZoneOffset
 import kotlinx.coroutines.test.runTest
@@ -97,7 +98,7 @@ class SpotifyTransferTest {
     }
 
     @Test
-    fun unsureAndMissingSongsAreNotCachedUntilConfirmed() = runTest {
+    fun unsureAndMissingSongsAreNotCachedAsMatchesUntilConfirmed() = runTest {
         api.catalogue = mapOf("Close" to listOf(spotifyTrack("Close", durationMillis = 100_000)))
         val matcher = SongMatcher(api, dao, clock)
         val tracks = listOf(songTrack(1, title = "Close"), songTrack(2, title = "Missing"))
@@ -110,6 +111,86 @@ class SpotifyTransferTest {
 
         assertEquals(listOf(1L), second.matched.map { it.track.id })
         assertEquals(true, second.matched.single().wasConfirmedByUser)
+    }
+
+    private val closeSong = songTrack(1, title = "Close")
+    private val missingSong = songTrack(2, title = "Missing")
+    private val closeCandidate = spotifyTrack("Close", durationMillis = 100_000)
+
+    @Test
+    fun aNotFoundSongIsRememberedAndNotSearchedAgain() = runTest {
+        val matcher = SongMatcher(api, dao, clock)
+
+        matcher.match(listOf(missingSong)) { _, _ -> }
+        val second = matcher.match(listOf(missingSong)) { _, _ -> }
+
+        assertEquals(listOf("Missing"), api.searchedTitles)
+        assertEquals(listOf(2L), second.notFound.map { it.id })
+    }
+
+    @Test
+    fun anUnsureSongIsRememberedWithItsCandidate() = runTest {
+        api.catalogue = mapOf("Close" to listOf(closeCandidate))
+        val matcher = SongMatcher(api, dao, clock)
+
+        matcher.match(listOf(closeSong)) { _, _ -> }
+        val second = matcher.match(listOf(closeSong)) { _, _ -> }
+
+        assertEquals(listOf("Close"), api.searchedTitles)
+        assertEquals(listOf(UnsureSong(closeSong, closeCandidate)), second.unsure)
+    }
+
+    @Test
+    fun aMissIsSearchedAgainOnceItIsThirtyDaysOld() = runTest {
+        val matcher = SongMatcher(api, dao, clock)
+        matcher.match(listOf(missingSong)) { _, _ -> }
+
+        val justUnderThirtyDays = Clock.fixed(clock.instant().plus(Duration.ofDays(30)).minusSeconds(1), ZoneOffset.UTC)
+        SongMatcher(api, dao, justUnderThirtyDays).match(listOf(missingSong)) { _, _ -> }
+        assertEquals(1, api.searchedTitles.size)
+
+        val thirtyDays = Clock.fixed(clock.instant().plus(Duration.ofDays(30)), ZoneOffset.UTC)
+        SongMatcher(api, dao, thirtyDays).match(listOf(missingSong)) { _, _ -> }
+        assertEquals(2, api.searchedTitles.size)
+    }
+
+    @Test
+    fun aMissIsSearchedAgainWhenTheSongChanged() = runTest {
+        val matcher = SongMatcher(api, dao, clock)
+        matcher.match(listOf(missingSong)) { _, _ -> }
+
+        matcher.match(listOf(missingSong.copy(durationMillis = 90_000))) { _, _ -> }
+        matcher.match(listOf(missingSong.copy(artist = "Someone Else"))) { _, _ -> }
+        matcher.match(listOf(missingSong.copy(title = "Renamed"))) { _, _ -> }
+
+        assertEquals(4, api.searchedTitles.size)
+    }
+
+    @Test
+    fun confirmingAnUnsureSongDeletesItsMissRow() = runTest {
+        api.catalogue = mapOf("Close" to listOf(closeCandidate))
+        val matcher = SongMatcher(api, dao, clock)
+        val first = matcher.match(listOf(closeSong)) { _, _ -> }
+        assertEquals(1, dao.misses.size)
+
+        matcher.confirm(first.unsure.single())
+
+        assertTrue(dao.misses.isEmpty())
+        assertEquals(1, dao.matches.size)
+    }
+
+    @Test
+    fun theCostCountsMatchesAndFreshMissesThatAgreeWithTheSong() = runTest {
+        api.catalogue = mapOf("Exact" to listOf(spotifyTrack("Exact")))
+        val matcher = SongMatcher(api, dao, clock)
+        val matched = songTrack(3, title = "Exact")
+        matcher.match(listOf(matched, missingSong)) { _, _ -> }
+        val searchesBefore = api.searchedTitles.size
+
+        val cost = matcher.costFor(listOf(matched, missingSong, missingSong.copy(durationMillis = 90_000), songTrack(4, title = "New")))
+
+        assertEquals(SendCost(alreadyMatched = 2, toLookUp = 2), cost)
+        assertEquals(searchesBefore, api.searchedTitles.size)
     }
 
     @Test

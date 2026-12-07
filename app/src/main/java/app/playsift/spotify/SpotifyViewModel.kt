@@ -9,6 +9,7 @@ import app.playsift.player.PlayerPlaylists
 import app.playsift.player.PlayerTrack
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
@@ -30,6 +31,7 @@ class SpotifyViewModel(
     private val store: SendStore,
     private val scheduler: SendScheduler,
     private val playedSongCount: suspend () -> Int,
+    private val costOf: suspend (SendRequest) -> SendCost,
     private val builtInClientId: String,
 ) : ViewModel() {
     private val mutableState = MutableStateFlow(
@@ -50,6 +52,7 @@ class SpotifyViewModel(
     private val decisionLock = Mutex()
     private val optionSearch = OptionSearch(api)
     private var userNameJob: Job? = null
+    private var costJob: Job? = null
 
     /** Moved-to-trash ids whose save failed, kept so the next save includes them. */
     private var unsavedTrashedIds = emptySet<Long>()
@@ -60,6 +63,7 @@ class SpotifyViewModel(
             refreshSignInState()
         }
         refreshPlaylistHint()
+        refreshCost()
         viewModelScope.launch {
             combine(store.saved, scheduler.state) { saved, work -> saved to work }.collect { (saved, work) ->
                 val stage = stageFor(saved, work)
@@ -120,6 +124,7 @@ class SpotifyViewModel(
         }
         viewModelScope.launch { store.clearSaved() }
         refreshPlaylistHint()
+        refreshCost()
     }
 
     fun chooseSource(choice: SourceChoice) {
@@ -129,6 +134,7 @@ class SpotifyViewModel(
         }
         if (choice == SourceChoice.PlayerPlaylist) loadPlayerPlaylists()
         refreshPlaylistHint()
+        refreshCost()
     }
 
     /** Picks one of the loaded player playlists. Its name fills the name field unless the user typed a different name. */
@@ -142,6 +148,7 @@ class SpotifyViewModel(
             )
         }
         refreshPlaylistHint()
+        refreshCost()
     }
 
     private fun loadPlayerPlaylists() {
@@ -161,6 +168,7 @@ class SpotifyViewModel(
     fun setTopCountText(input: String) {
         mutableState.update { withTopCountText(it, topCountTextFrom(input)) }
         refreshPlaylistHint()
+        refreshCost()
     }
 
     /** The "All" chip: the number of songs that have been played, at most [MAX_TOP_COUNT]. */
@@ -176,6 +184,7 @@ class SpotifyViewModel(
             }
             mutableState.update { withTopCountText(it, count.toString()) }
             refreshPlaylistHint()
+            refreshCost()
         }
     }
 
@@ -200,6 +209,28 @@ class SpotifyViewModel(
         }
     }
 
+    /** Works out how many of the chosen songs are already matched, for the cost line; a short wait first so typing a count does not read the library on every key. */
+    private fun refreshCost() {
+        costJob?.cancel()
+        mutableState.update { it.copy(cost = null) }
+        costJob = viewModelScope.launch {
+            delay(COST_DEBOUNCE_MILLISECONDS)
+            val request = currentRequest().takeIf { mutableState.value.canSend } ?: return@launch
+            val cost = costOrNull(request)
+            mutableState.update { it.copy(cost = cost) }
+        }
+    }
+
+    /** The cost line is a nicety: an unreadable library or cache just hides it. */
+    private suspend fun costOrNull(request: SendRequest): SendCost? =
+        try {
+            costOf(request)
+        } catch (exception: CancellationException) {
+            throw exception
+        } catch (_: Exception) {
+            null
+        }
+
     /** The hint is a nicety: while signed out or offline the account is unknown, so it says a new playlist will be made. */
     private suspend fun hasPlaylistOrFalse(source: SendSource, name: String): Boolean =
         try {
@@ -217,16 +248,39 @@ class SpotifyViewModel(
         mutableState.update { it.copy(picker = null, confirmation = null) }
         viewModelScope.launch { decisionLock.withLock { store.clearSaved() } }
         refreshPlaylistHint()
+        refreshCost()
     }
 
-    /** Stops the background send; songs matched so far stay cached for the next run. */
-    fun cancelSend() = scheduler.cancel()
+    /** Stops the background send, or a paused send waiting to carry on, and clears the paused state; songs matched so far stay cached for the next run. */
+    fun cancelSend() {
+        scheduler.cancel()
+        viewModelScope.launch { if (store.saved.first()?.pause != null) store.clearSaved() }
+    }
 
     /** Hands the send to the background worker; only one send runs at a time. */
     fun send() {
         val current = mutableState.value
         if (!current.canSend) return
-        val request = SendRequest(
+        startSend(currentRequest())
+    }
+
+    /** The Carry on button of a paused send that could not restart by itself: runs the saved request now, while the app is on screen. */
+    fun carryOn() {
+        viewModelScope.launch {
+            val request = store.request() ?: return@launch
+            startSend(request)
+        }
+    }
+
+    private fun startSend(request: SendRequest) {
+        viewModelScope.launch {
+            if (scheduler.start(request) == StartOutcome.AlreadyRunning) showMessage(ALREADY_RUNNING_MESSAGE)
+        }
+    }
+
+    private fun currentRequest(): SendRequest {
+        val current = mutableState.value
+        return SendRequest(
             choice = current.choice,
             topCount = current.topCount ?: DEFAULT_TOP_COUNT,
             playlistName = current.playlistName,
@@ -234,9 +288,6 @@ class SpotifyViewModel(
             playerPlaylistId = current.selectedPlayerPlaylistId.takeIf { current.choice == SourceChoice.PlayerPlaylist },
             playerPlaylistName = current.selectedPlayerPlaylist?.name.takeIf { current.choice == SourceChoice.PlayerPlaylist },
         )
-        viewModelScope.launch {
-            if (scheduler.start(request) == StartOutcome.AlreadyRunning) showMessage(ALREADY_RUNNING_MESSAGE)
-        }
     }
 
     /** Adds the song with [trackId] to the playlist now, so a confirmed song is never left behind when the user leaves the result. Does nothing when that song is not the one waiting on screen. */
@@ -360,6 +411,7 @@ class SpotifyViewModel(
             work is SendWorkState.Matching -> SpotifyStage.Matching(work.done, work.total)
             work == SendWorkState.Publishing -> SpotifyStage.Publishing
             saved == null -> SpotifyStage.Setup
+            saved.pause != null -> SpotifyStage.Paused(saved.pause, isScheduled = work == SendWorkState.Scheduled)
             saved.failureMessage != null -> SpotifyStage.Failed(saved.failureMessage)
             else -> doneStage(saved)
         }
@@ -439,6 +491,8 @@ class SpotifyViewModel(
 
     private fun showMessage(text: String) = mutableState.update { it.copy(message = text) }
 }
+
+private const val COST_DEBOUNCE_MILLISECONDS = 300L
 
 private const val PLAYED_COUNT_FAILED_MESSAGE = "Couldn't read your play counts. Check that Play Sift can read your music player's library."
 

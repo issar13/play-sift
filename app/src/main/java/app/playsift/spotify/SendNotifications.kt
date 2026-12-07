@@ -12,6 +12,8 @@ import androidx.work.WorkManager
 import app.playsift.MainActivity
 import app.playsift.R
 import java.text.NumberFormat
+import java.time.Instant
+import java.time.ZoneId
 import java.util.UUID
 
 const val ACTION_OPEN_SPOTIFY = "app.playsift.OPEN_SPOTIFY"
@@ -20,19 +22,34 @@ const val SEND_PROGRESS_NOTIFICATION_ID = 4101
 const val SEND_FINISHED_NOTIFICATION_ID = 4102
 
 /** The ongoing "Sending to Spotify" notification, with Cancel, and the one that replaces it when the send ends. */
-class SendNotifications(private val context: Context) {
+open class SendNotifications(private val context: Context) {
     private val notificationManager = context.getSystemService(NotificationManager::class.java)
     private val numbers = NumberFormat.getIntegerInstance()
 
-    fun foregroundInfo(workId: UUID, state: SendWorkState): ForegroundInfo =
+    open fun foregroundInfo(workId: UUID, state: SendWorkState): ForegroundInfo =
         ForegroundInfo(SEND_PROGRESS_NOTIFICATION_ID, progressNotification(workId, state), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
 
-    fun showFinished(saved: SavedSend) {
+    /** Replaces the progress notification when Spotify paused the send. */
+    open fun showPaused(pause: SendPause) {
+        postFinished("Spotify paused Play Sift", pauseText(pause, Instant.now(), ZoneId.systemDefault()))
+    }
+
+    /** Posted when the paused send could not restart in the background; tapping it opens the Spotify screen, which has Carry on. */
+    open fun showReadyToCarryOn() {
+        postFinished("Spotify is ready again", "Spotify is ready again. Tap to carry on the send.")
+    }
+
+    open fun showFinished(saved: SavedSend) {
+        postFinished(if (saved.failureMessage == null) "Spotify send finished" else "Spotify send failed", finishedText(saved))
+    }
+
+    private fun postFinished(title: String, text: String) {
         ensureChannel()
         val builder = Notification.Builder(context, SEND_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_tab_spotify)
-            .setContentTitle(if (saved.failureMessage == null) "Spotify send finished" else "Spotify send failed")
-            .setContentText(finishedText(saved))
+            .setContentTitle(title)
+            .setContentText(text)
+            .setStyle(Notification.BigTextStyle().bigText(text))
             .setContentIntent(openSpotifyIntent())
             .setAutoCancel(true)
         notificationManager.notify(SEND_FINISHED_NOTIFICATION_ID, builder.build())
@@ -66,6 +83,7 @@ class SendNotifications(private val context: Context) {
             is SendWorkState.Matching ->
                 if (state.total == 0) "Reading your songs" else "Matching ${numbers.format(state.done)} of ${numbers.format(state.total)}"
             is SendWorkState.WaitingForSpotify -> "Spotify asked Play Sift to wait. Carrying on in about ${minutesToWait(state.seconds)} min."
+            SendWorkState.Scheduled -> "Spotify paused Play Sift. It carries on by itself."
             else -> "Making the playlist"
         }
 

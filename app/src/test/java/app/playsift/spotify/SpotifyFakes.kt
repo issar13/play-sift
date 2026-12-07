@@ -87,6 +87,18 @@ class FakeSpotifyDao : SpotifyDao {
         matches[Triple(entry.folderPath, entry.fileName, entry.cueTitle)] = entry
     }
 
+    val misses = mutableMapOf<Triple<String, String, String>, SpotifyMissEntry>()
+
+    override suspend fun allMisses() = misses.values.toList()
+
+    override suspend fun upsertMiss(entry: SpotifyMissEntry) {
+        misses[Triple(entry.folderPath, entry.fileName, entry.cueTitle)] = entry
+    }
+
+    override suspend fun deleteMiss(folderPath: String, fileName: String, cueTitle: String) {
+        misses.remove(Triple(folderPath, fileName, cueTitle))
+    }
+
     override suspend fun playlistFor(accountId: String, sourceKey: String) = playlists[accountId to sourceKey]
 
     override suspend fun upsertPlaylist(entry: SpotifyPlaylistEntry) {
@@ -137,12 +149,17 @@ class InMemorySendStore(initial: SavedSend? = null) : SendStore {
 class FakeSendScheduler(var outcome: StartOutcome = StartOutcome.Started) : SendScheduler {
     val workState = kotlinx.coroutines.flow.MutableStateFlow<SendWorkState>(SendWorkState.Idle)
     val startedRequests = mutableListOf<SendRequest>()
+    val scheduledDelays = mutableListOf<java.time.Duration>()
     var cancelCount = 0
     override val state: kotlinx.coroutines.flow.Flow<SendWorkState> = workState
 
     override suspend fun start(request: SendRequest): StartOutcome {
         startedRequests += request
         return outcome
+    }
+
+    override suspend fun scheduleResume(delay: java.time.Duration) {
+        scheduledDelays += delay
     }
 
     override fun cancel() {

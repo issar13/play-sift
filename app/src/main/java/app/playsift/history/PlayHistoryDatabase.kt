@@ -10,6 +10,7 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import app.playsift.spotify.SpotifyDao
 import app.playsift.spotify.SpotifyMatchEntry
+import app.playsift.spotify.SpotifyMissEntry
 import app.playsift.spotify.SpotifyPlaylistEntry
 import java.time.Instant
 
@@ -77,6 +78,17 @@ val MIGRATION_4_5 = object : Migration(4, 5) {
     }
 }
 
+/** Adds the remembered Spotify misses (not found and unsure songs); nothing existing changes. */
+val MIGRATION_5_6 = object : Migration(5, 6) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `spotify_miss` (`folderPath` TEXT NOT NULL, `fileName` TEXT NOT NULL, `cueTitle` TEXT NOT NULL, " +
+                "`localTitle` TEXT NOT NULL, `localArtist` TEXT NOT NULL, `localDurationMillis` INTEGER NOT NULL, " +
+                "`isUnsure` INTEGER NOT NULL, `candidateJson` TEXT, `checkedAt` INTEGER NOT NULL, PRIMARY KEY(`folderPath`, `fileName`, `cueTitle`))",
+        )
+    }
+}
+
 class InstantConverters {
     @TypeConverter
     fun toEpochMillis(instant: Instant?): Long? = instant?.toEpochMilli()
@@ -85,7 +97,7 @@ class InstantConverters {
     fun fromEpochMillis(epochMillis: Long?): Instant? = epochMillis?.let(Instant::ofEpochMilli)
 }
 
-@Database(entities = [PlayHistoryEntry::class, SpotifyMatchEntry::class, SpotifyPlaylistEntry::class], version = 5)
+@Database(entities = [PlayHistoryEntry::class, SpotifyMatchEntry::class, SpotifyPlaylistEntry::class, SpotifyMissEntry::class], version = 6)
 @TypeConverters(InstantConverters::class)
 abstract class PlayHistoryDatabase : RoomDatabase() {
     abstract fun playHistoryDao(): PlayHistoryDao
@@ -95,7 +107,7 @@ abstract class PlayHistoryDatabase : RoomDatabase() {
     companion object {
         const val FILE_NAME = "play_history.db"
 
-        val MIGRATIONS = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+        val MIGRATIONS = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
 
         @Volatile
         private var instance: PlayHistoryDatabase? = null

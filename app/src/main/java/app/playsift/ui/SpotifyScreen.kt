@@ -56,6 +56,11 @@ import app.playsift.spotify.SourceChoice
 import app.playsift.spotify.SpotifyStage
 import app.playsift.spotify.SpotifyUiState
 import app.playsift.spotify.UnsureSong
+import app.playsift.spotify.costText
+import app.playsift.spotify.pauseText
+import app.playsift.spotify.readyToCarryOnText
+import java.time.Instant
+import java.time.ZoneId
 
 class SpotifyActions(
     val onSignIn: () -> Unit,
@@ -68,6 +73,7 @@ class SpotifyActions(
     val onPlaylistNameChange: (String) -> Unit,
     val onSend: () -> Unit,
     val onCancelSend: () -> Unit,
+    val onCarryOn: () -> Unit,
     val onConfirmUnsure: (trackId: Long) -> Unit,
     val onSkipUnsure: (trackId: Long) -> Unit,
     val onOpenPlaylist: (String) -> Unit,
@@ -153,11 +159,24 @@ private fun StageSection(state: SpotifyUiState, isPreparingTrash: Boolean, actio
             Text("Making the playlist...")
         }
         is SpotifyStage.Done -> DoneSection(stage, state.isDeciding, isPreparingTrash, actions)
+        is SpotifyStage.Paused -> PausedSection(stage, actions)
         is SpotifyStage.Failed -> {
             Text(stage.message, color = MaterialTheme.colorScheme.error)
             OutlinedButton(onClick = actions.onBackToSetup) { Text("Back") }
         }
     }
+}
+
+/** A send Spotify paused: it carries on by itself, or, when Android would not start it in the background, with the Carry on button. */
+@Composable
+private fun PausedSection(paused: SpotifyStage.Paused, actions: SpotifyActions) {
+    Text("Spotify paused your send", style = MaterialTheme.typography.titleLarge)
+    Text(
+        if (paused.isScheduled) pauseText(paused.pause, Instant.now(), ZoneId.systemDefault()) else readyToCarryOnText(paused.pause),
+        modifier = Modifier.testTag("pauseText"),
+    )
+    if (!paused.isScheduled) Button(onClick = actions.onCarryOn) { Text("Carry on") }
+    OutlinedButton(onClick = actions.onCancelSend) { Text("Cancel") }
 }
 
 @Composable
@@ -188,6 +207,7 @@ private fun SetupSection(state: SpotifyUiState, actions: SpotifyActions) {
         "Playlists are private. Use a different name to make another playlist.",
         style = MaterialTheme.typography.bodySmall,
     )
+    state.cost?.let { cost -> Text(costText(cost), style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("costText")) }
     Button(onClick = actions.onSend, enabled = state.canSend) {
         Text(state.topCount?.takeIf { state.choice == SourceChoice.TopPlayed }?.let { "Send $it songs to Spotify" } ?: "Create playlist")
     }
