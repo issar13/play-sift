@@ -88,18 +88,18 @@ class SpotifyApiTest {
         val results = api.searchTracks("A", "B")
 
         assertEquals(emptyList<SpotifyTrack>(), results)
-        assertEquals(listOf(3_000L, 250L), pauses)
+        assertEquals(listOf(3_000L, 1_000L), pauses)
         assertEquals(2, server.requestCount)
     }
 
     @Test
     fun repeatedRateLimitingEventuallyFails() = runTest {
-        repeat(11) { server.enqueue(reply(429, retryAfter = "1")) }
+        repeat(11) { server.enqueue(reply(429, retryAfter = "2")) }
 
         val failure = failureOf<SpotifyHttpException> { api.searchTracks("A", "B") }
 
         assertEquals(429, failure.status)
-        assertEquals(10, pauses.count { it == 1_000L })
+        assertEquals(10, pauses.count { it == 2_000L })
     }
 
     @Test
@@ -111,7 +111,7 @@ class SpotifyApiTest {
         withContext(RateLimitWaitHook { seconds -> heard += seconds }) { api.searchTracks("A", "B") }
 
         assertEquals(listOf(300L), heard)
-        assertEquals(listOf(300_000L, 250L), pauses)
+        assertEquals(listOf(300_000L, 1_000L), pauses)
     }
 
     @Test
@@ -145,7 +145,7 @@ class SpotifyApiTest {
     }
 
     @Test
-    fun aShortPauseSeparatesConsecutiveRequests() = runTest {
+    fun sendingRequestsAreASecondApart() = runTest {
         server.enqueue(reply(200, """{"tracks":{"items":[]}}"""))
         server.enqueue(reply(200, """{"tracks":{"items":[]}}"""))
 
@@ -153,7 +153,51 @@ class SpotifyApiTest {
         assertEquals(emptyList<Long>(), pauses)
         api.searchTracks("C", "D")
 
+        assertEquals(listOf(1_000L), pauses)
+    }
+
+    @Test
+    fun screenRequestsStayAQuarterOfASecondApart() = runTest {
+        server.enqueue(reply(200, """{"tracks":{"items":[]}}"""))
+        server.enqueue(reply(200, """{"tracks":{"items":[]}}"""))
+
+        api.searchOptions("A")
+        api.searchOptions("B")
+
         assertEquals(listOf(250L), pauses)
+    }
+
+    @Test
+    fun everyRateLimitInASendDoublesTheGapUpToFourSeconds() = runTest {
+        server.enqueue(reply(200, """{"tracks":{"items":[]}}"""))
+        server.enqueue(reply(429, retryAfter = "9"))
+        server.enqueue(reply(429, retryAfter = "9"))
+        server.enqueue(reply(429, retryAfter = "9"))
+        server.enqueue(reply(200, """{"tracks":{"items":[]}}"""))
+        server.enqueue(reply(200, """{"tracks":{"items":[]}}"""))
+
+        withContext(SendPace()) {
+            api.searchTracks("A", "B")
+            api.searchTracks("C", "D")
+            api.searchTracks("E", "F")
+        }
+
+        assertEquals(listOf(1_000L, 9_000L, 2_000L, 9_000L, 4_000L, 9_000L, 4_000L, 4_000L), pauses)
+    }
+
+    @Test
+    fun aRateLimitOnScreenCallsDoesNotSlowTheSend() = runTest {
+        server.enqueue(reply(200, """{"tracks":{"items":[]}}"""))
+        server.enqueue(reply(429, retryAfter = "1"))
+        server.enqueue(reply(200, """{"tracks":{"items":[]}}"""))
+        val pace = SendPace()
+
+        withContext(pace) {
+            api.searchOptions("A")
+            api.searchOptions("B")
+        }
+
+        assertEquals(1_000L, pace.gapMilliseconds)
     }
 
     @Test

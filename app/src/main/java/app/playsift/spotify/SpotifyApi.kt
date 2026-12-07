@@ -39,6 +39,22 @@ data class SpotifyPlaylist(val id: String, val url: String)
 class SpotifyHttpException(val status: Int, message: String, val retryAfterSeconds: Long? = null) : Exception(message)
 
 /**
+ * Put in the coroutine context of one send: sending requests start [SENDING_GAP_MILLISECONDS] apart, and every 429 doubles the gap
+ * for the rest of that send, up to [SLOWEST_SENDING_GAP_MILLISECONDS]. Calls made without it keep the base gap.
+ */
+class SendPace : AbstractCoroutineContextElement(Key) {
+    @Volatile
+    var gapMilliseconds = SENDING_GAP_MILLISECONDS
+        private set
+
+    fun slowDown() {
+        gapMilliseconds = minOf(gapMilliseconds * 2, SLOWEST_SENDING_GAP_MILLISECONDS)
+    }
+
+    companion object Key : CoroutineContext.Key<SendPace>
+}
+
+/**
  * Put in the coroutine context by a caller that wants to hear about it when Spotify makes a request wait:
  * [onWait] gets the seconds the request is about to wait. Calls made without it wait silently.
  */
@@ -79,19 +95,21 @@ private const val FOLLOWED_PLAYLISTS_PAGE_SIZE = 50
 /** How many tracks one search for options asks for. */
 const val OPTION_SEARCH_LIMIT = 8
 private const val DEFAULT_RETRY_SECONDS = 1L
-private const val REQUEST_GAP_MILLISECONDS = 250L
+private const val SCREEN_GAP_MILLISECONDS = 250L
+private const val SENDING_GAP_MILLISECONDS = 1_000L
+private const val SLOWEST_SENDING_GAP_MILLISECONDS = 4_000L
 private const val LONGEST_WAIT_SECONDS = 600L
 private const val MAX_RATE_LIMIT_RETRIES = 10
 private const val LOG_TAG = "PlaySift"
 
-/** How long and how often a request may wait out a 429 before giving up. */
-private class WaitLimit(val longestWaitSeconds: Long, val maxRetries: Int)
+/** How long and how often a request may wait out a 429 before giving up, and the gap between requests; [followsSendPace] requests slow down with the send they belong to. */
+private class WaitLimit(val longestWaitSeconds: Long, val maxRetries: Int, val gapMilliseconds: Long, val followsSendPace: Boolean)
 
 /** For the sending worker, which runs as a foreground service and can wait minutes. */
-private val SENDING_WAIT_LIMIT = WaitLimit(LONGEST_WAIT_SECONDS, MAX_RATE_LIMIT_RETRIES)
+private val SENDING_WAIT_LIMIT = WaitLimit(LONGEST_WAIT_SECONDS, MAX_RATE_LIMIT_RETRIES, SENDING_GAP_MILLISECONDS, followsSendPace = true)
 
 /** For picker searches made from the screen, which must not leave the user waiting minutes. */
-private val SCREEN_WAIT_LIMIT = WaitLimit(longestWaitSeconds = 120L, maxRetries = 5)
+private val SCREEN_WAIT_LIMIT = WaitLimit(longestWaitSeconds = 120L, maxRetries = 5, gapMilliseconds = SCREEN_GAP_MILLISECONDS, followsSendPace = false)
 
 @Serializable
 private data class SearchResponse(val tracks: TrackPage)
@@ -140,7 +158,7 @@ private class RequestSpec(val method: String, val url: HttpUrl, val body: String
 private class Reply(val status: Int, val retryAfterSeconds: Long?, val body: String)
 
 /**
- * Sends the requests one short gap apart, waiting out a 429 for as long as Spotify's Retry-After says
+ * Sends the requests a gap apart (1 second for sending, doubling after each 429 up to 4 seconds; 250 ms for screen calls), waiting out a 429 for as long as Spotify's Retry-After says
  * (up to 10 minutes, 10 times; picker searches only up to 2 minutes, 5 times) and refreshing the token once
  * after a 401. A caller that put a [RateLimitWaitHook] in its coroutine context is told about each wait.
  * [pause] is injectable so tests do not wait.
@@ -232,12 +250,13 @@ class OkHttpSpotifyApi(
         attempt(spec, waitLimit, tokens.current(), rateLimitRetries = 0, hasRefreshedToken = false)
 
     private tailrec suspend fun attempt(spec: RequestSpec, waitLimit: WaitLimit, token: String, rateLimitRetries: Int, hasRefreshedToken: Boolean): String {
-        val reply = send(spec, token)
+        val reply = send(spec, token, waitLimit)
         return when {
             reply.status in SUCCESS_STATUSES -> reply.body
             reply.status == STATUS_UNAUTHORIZED && !hasRefreshedToken ->
                 attempt(spec, waitLimit, tokens.refreshedAfterRejecting(token), rateLimitRetries, hasRefreshedToken = true)
             reply.status == STATUS_TOO_MANY_REQUESTS && canWait(reply, waitLimit, rateLimitRetries) -> {
+                if (waitLimit.followsSendPace) coroutineContext[SendPace]?.slowDown()
                 val waitSeconds = reply.retryAfterSeconds ?: DEFAULT_RETRY_SECONDS
                 coroutineContext[RateLimitWaitHook]?.onWait?.invoke(waitSeconds)
                 pause(waitSeconds * MILLISECONDS_PER_SECOND)
@@ -254,8 +273,11 @@ class OkHttpSpotifyApi(
     private fun canWait(reply: Reply, waitLimit: WaitLimit, rateLimitRetries: Int) =
         rateLimitRetries < waitLimit.maxRetries && (reply.retryAfterSeconds ?: DEFAULT_RETRY_SECONDS) <= waitLimit.longestWaitSeconds
 
-    private suspend fun send(spec: RequestSpec, token: String): Reply {
-        if (hasSentARequest.getAndSet(true)) pause(REQUEST_GAP_MILLISECONDS)
+    private suspend fun gapFor(waitLimit: WaitLimit): Long =
+        if (waitLimit.followsSendPace) coroutineContext[SendPace]?.gapMilliseconds ?: waitLimit.gapMilliseconds else waitLimit.gapMilliseconds
+
+    private suspend fun send(spec: RequestSpec, token: String, waitLimit: WaitLimit): Reply {
+        if (hasSentARequest.getAndSet(true)) pause(gapFor(waitLimit))
         return sendNow(spec, token).also { reply ->
             if (reply.status == STATUS_TOO_MANY_REQUESTS) {
                 Log.w(LOG_TAG, "Spotify answered 429 for ${spec.method} ${spec.url.encodedPath}, Retry-After ${reply.retryAfterSeconds ?: "missing"}")
