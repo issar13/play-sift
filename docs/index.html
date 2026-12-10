@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Play Sift: see what you really play</title>
+<meta name="description" content="Play Sift is an open-source Android app that keeps your play counts safe, sends your top songs to Spotify and helps you clear big and never-played songs safely.">
+<meta name="theme-color" content="#0E0D12">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<style>
+:root {
+  --bg: #0E0D12;
+  --surface: #17161D;
+  --surface-high: #201F28;
+  --surface-top: #282732;
+  --accent: #8B7FF0;
+  --accent-container: #2B2650;
+  --accent-text: #E6E2FF;
+  --text: #EDEBF5;
+  --muted: #A09DB0;
+  --outline: #36343F;
+  --danger: #F2766B;
+  --danger-container: #3A1714;
+  --font: "Avenir Next", "Segoe UI", "Helvetica Neue", Roboto, "Noto Sans", system-ui, sans-serif;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } * { animation: none !important; transition: none !important; } }
+body { margin: 0; background: var(--bg); color: var(--text); font-family: var(--font); font-size: 1.0625rem; line-height: 1.6; -webkit-text-size-adjust: 100%; }
+a { color: var(--accent-text); text-underline-offset: 3px; }
+a:hover { color: #fff; }
+a:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; border-radius: 4px; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.wrap { width: min(1080px, 100% - 2.5rem); margin-inline: auto; }
+
+/* Header and hero */
+.site-header { padding: 1.5rem 0 0; }
+.brand { display: inline-flex; align-items: center; gap: .75rem; font-weight: 700; font-size: 1.25rem; letter-spacing: .01em; color: var(--text); text-decoration: none; }
+.brand img { width: 44px; height: 44px; border-radius: 12px; }
+.hero { padding: clamp(3rem, 9vw, 7rem) 0 clamp(3rem, 8vw, 6rem); display: grid; gap: 3rem; align-items: center; }
+.hero h1 { font-size: clamp(2.4rem, 7vw, 4.6rem); line-height: 1.04; letter-spacing: -.025em; margin: 0 0 1.25rem; font-weight: 750; max-width: 14ch; }
+.hero p { font-size: clamp(1.1rem, 2.4vw, 1.35rem); color: var(--muted); margin: 0; max-width: 34em; }
+.hero-bars { display: flex; align-items: center; justify-content: center; gap: clamp(.6rem, 2vw, 1.1rem); height: clamp(180px, 34vw, 320px); }
+.hero-bars span { width: clamp(18px, 4.6vw, 36px); border-radius: 999px; background: var(--accent); transform-origin: center; animation: breathe 5s ease-in-out infinite; }
+.hero-bars span:nth-child(1) { height: 30%; animation-delay: -1s; }
+.hero-bars span:nth-child(2) { height: 66%; animation-delay: -2s; }
+.hero-bars span:nth-child(3) { height: 100%; animation-delay: 0s; }
+.hero-bars span:nth-child(4) { height: 58%; animation-delay: -3s; }
+.hero-bars span:nth-child(5) { height: 36%; animation-delay: -4s; }
+@keyframes breathe { 0%, 100% { transform: scaleY(1); } 50% { transform: scaleY(.82); } }
+@media (min-width: 860px) { .hero { grid-template-columns: 1.4fr 1fr; } }
+
+/* Feature rows */
+.feature { display: grid; gap: 2.5rem; align-items: center; padding: clamp(3rem, 7vw, 5.5rem) 0; border-top: 1px solid var(--outline); }
+.feature h2, .safety h2 { font-size: clamp(1.7rem, 4vw, 2.4rem); line-height: 1.15; letter-spacing: -.015em; margin: 0 0 1rem; font-weight: 700; }
+.feature p { margin: 0 0 1rem; color: var(--muted); max-width: 34em; }
+.feature p strong { color: var(--text); font-weight: 600; }
+.feature ul { margin: 0; padding-left: 1.2rem; color: var(--muted); max-width: 34em; }
+.feature li { margin-bottom: .5rem; }
+.feature li::marker { color: var(--accent); }
+.cost-line { display: inline-block; margin: .25rem 0 0; padding: .6rem 1rem; background: var(--surface-high); border-radius: 12px; color: var(--accent-text); font-weight: 600; font-size: 1rem; }
+.phone-slot { display: flex; justify-content: center; }
+@media (min-width: 860px) {
+  .feature { grid-template-columns: 1fr 1fr; gap: 5rem; }
+  .feature.flip .phone-slot { order: -1; }
+}
+
+/* Safety */
+.safety { background: var(--surface); border-radius: 28px; padding: clamp(2rem, 6vw, 4rem); margin: 1rem 0 clamp(3rem, 7vw, 5rem); display: grid; gap: 2.5rem; }
+.safety > div > p { color: var(--muted); max-width: 36em; margin: 0; }
+.steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 1rem; counter-reset: step; }
+.steps li { counter-increment: step; display: grid; grid-template-columns: 2.25rem 1fr; gap: 1rem; align-items: start; }
+.steps li::before { content: counter(step); width: 2.25rem; height: 2.25rem; border-radius: 50%; background: var(--accent-container); color: var(--accent-text); display: grid; place-items: center; font-weight: 700; }
+.steps strong { display: block; color: var(--text); }
+.steps span { color: var(--muted); }
+.never { margin-top: 1.5rem; padding: 1rem 1.25rem; border-left: 4px solid var(--accent); background: var(--surface-high); border-radius: 0 14px 14px 0; color: var(--text); max-width: 36em; }
+@media (min-width: 860px) { .safety { grid-template-columns: 1fr 1fr; gap: 4rem; align-items: start; } }
+
+/* Footer */
+.site-footer { border-top: 1px solid var(--outline); padding: 2.5rem 0 3.5rem; color: var(--muted); font-size: .975rem; }
+.site-footer p { margin: .5rem 0 0; }
+.github-link { display: inline-block; padding: .75rem 1.4rem; border-radius: 999px; background: var(--accent); color: #0E0D12; font-weight: 700; text-decoration: none; }
+.github-link:hover { background: #a399f5; color: #0E0D12; }
+.github-link:focus-visible { outline: 3px solid var(--text); outline-offset: 3px; }
+
+/* Phone mockups */
+.phone { width: 272px; height: 560px; background: var(--bg); border: 8px solid #2a2933; border-radius: 40px; box-shadow: 0 30px 60px -20px rgba(0,0,0,.7), 0 0 0 1px #3d3b48; display: flex; flex-direction: column; overflow: hidden; position: relative; font-size: 12px; line-height: 1.35; color: var(--text); text-align: left; flex-shrink: 0; }
+.phone::before { content: ""; position: absolute; top: 8px; left: 50%; width: 58px; height: 16px; margin-left: -29px; border-radius: 10px; background: #000; z-index: 2; }
+.screen { flex: 1; padding: 34px 14px 10px; overflow: hidden; display: flex; flex-direction: column; gap: 10px; }
+.screen h3 { margin: 0; font-size: 17px; font-weight: 700; }
+.tabs { display: flex; background: var(--surface); border-top: 1px solid var(--outline); padding: 8px 4px 10px; }
+.tabs span { flex: 1; text-align: center; font-size: 10px; color: var(--muted); }
+.tabs span i { display: block; width: 36px; height: 18px; border-radius: 9px; margin: 0 auto 3px; background: transparent; }
+.tabs span i::after { content: ""; display: block; width: 12px; height: 12px; margin: 3px auto; border-radius: 3px; background: currentColor; opacity: .55; }
+.tabs .on { color: var(--accent-text); font-weight: 700; }
+.tabs .on i { background: var(--accent-container); }
+.big-count { font-size: 30px; font-weight: 800; letter-spacing: -.02em; line-height: 1.1; }
+.sub { color: var(--muted); font-size: 11px; }
+.split-bar { display: flex; height: 10px; border-radius: 5px; overflow: hidden; background: var(--surface-top); }
+.split-bar i { display: block; background: var(--accent); }
+.split-bar b { display: block; flex: 1; background: var(--surface-top); }
+.cards { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.card { background: var(--surface-high); border-radius: 14px; padding: 10px; }
+.card.delete { background: var(--danger-container); }
+.card .label { font-size: 10.5px; font-weight: 600; color: var(--muted); }
+.card.delete .label { color: #FBD9D5; }
+.card .value { font-size: 20px; font-weight: 800; }
+.card .detail { font-size: 10px; color: var(--muted); }
+.card.delete .detail { color: #FBD9D5; }
+.panel { background: var(--surface); border-radius: 14px; padding: 10px; }
+.highlight { display: flex; gap: 10px; align-items: center; }
+.art { width: 36px; height: 36px; border-radius: 10px; display: grid; place-items: center; font-weight: 700; font-size: 12px; flex-shrink: 0; color: #fff; }
+.art.c1 { background: #5b4fc4; } .art.c2 { background: #2f7a78; } .art.c3 { background: #9b4f77; } .art.c4 { background: #7a6a2f; } .art.c5 { background: #3f6bb0; } .art.c6 { background: #8a4a3a; }
+.row { display: flex; align-items: center; gap: 10px; padding: 6px 0; }
+.row .text { flex: 1; min-width: 0; }
+.row .title { font-weight: 600; font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row .artist { color: var(--muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row .trail { color: var(--muted); font-size: 11px; white-space: nowrap; }
+.chips { display: flex; gap: 3px; flex-wrap: nowrap; overflow: hidden; }
+.chip { border: 1px solid var(--outline); border-radius: 9px; padding: 3px 5px; font-size: 9.5px; color: var(--text); white-space: nowrap; }
+.chip.on { background: var(--accent-container); border-color: var(--accent-container); color: var(--accent-text); font-weight: 600; }
+.chip.on.delete { background: var(--danger-container); border-color: var(--danger-container); color: #FBD9D5; }
+.group-header { display: flex; justify-content: space-between; align-items: center; padding: 8px 10px; background: var(--surface-high); border-radius: 10px; font-weight: 700; font-size: 12px; }
+.group-header span { color: var(--muted); font-weight: 400; font-size: 11px; }
+.check { width: 16px; height: 16px; border-radius: 4px; border: 2px solid var(--outline); flex-shrink: 0; display: grid; place-items: center; }
+.check.on { background: var(--accent); border-color: var(--accent); }
+.check.on::after { content: ""; width: 4px; height: 8px; border: solid #0E0D12; border-width: 0 2px 2px 0; transform: rotate(45deg) translate(-1px, -1px); }
+.btn { border-radius: 999px; padding: 9px 12px; text-align: center; font-weight: 700; font-size: 12px; }
+.btn.filled { background: var(--accent); color: #0E0D12; }
+.btn.outlined { border: 1px solid var(--outline); color: var(--accent-text); }
+.btn.danger { background: var(--danger); color: #0E0D12; }
+.spacer { flex: 1; }
+.note { background: var(--surface); border-radius: 12px; padding: 9px 10px; color: var(--muted); font-size: 11px; }
+.progress { height: 6px; border-radius: 3px; background: var(--surface-top); overflow: hidden; }
+.progress i { display: block; height: 100%; width: 92.5%; background: var(--accent); }
+.source { display: flex; flex-direction: column; gap: 6px; }
+.source .opt { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 12px; background: var(--surface); }
+.source .opt.on { background: var(--accent-container); color: var(--accent-text); font-weight: 600; }
+.radio { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--outline); flex-shrink: 0; }
+.opt.on .radio { border-color: var(--accent); background: radial-gradient(circle, var(--accent) 45%, transparent 50%); }
+</style>
+</head>
+<body>
+
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="#top"><img src="icon.svg" alt="" width="44" height="44">Play Sift</a>
+  </div>
+</header>
+
+<main id="top">
+  <section class="wrap hero">
+    <div>
+      <h1>See what you really play.</h1>
+      <p>Play Sift is an Android app that shows what music you actually play. It keeps your play history safe, sends your favourites to Spotify and helps you clear space safely.</p>
+    </div>
+    <div class="hero-bars" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span></div>
+  </section>
+
+  <div class="wrap">
+
+    <section class="feature" aria-labelledby="glance-title">
+      <div>
+        <h2 id="glance-title">Your library at a glance</h2>
+        <p>The Home tab shows how many songs you have and how much space they take. A bar splits played songs from never-played ones.</p>
+        <ul>
+          <li><strong>Played</strong> and <strong>Never played</strong> open their lists.</li>
+          <li><strong>Delete candidates</strong> are never-played songs that have sat in your library past a cutoff you choose.</li>
+          <li><strong>Large songs</strong> lists files of 10 MB or more, fewest plays first.</li>
+        </ul>
+      </div>
+      <div class="phone-slot">
+        <div class="phone" aria-hidden="true">
+          <div class="screen">
+            <h3>Home</h3>
+            <div>
+              <div class="big-count">2,000 songs</div>
+              <div class="sub">11.4 GB in known files</div>
+            </div>
+            <div>
+              <div class="split-bar"><i style="width:82%"></i><b></b></div>
+              <div class="sub" style="margin-top:4px">1,640 played, 360 never played</div>
+            </div>
+            <div class="cards">
+              <div class="card"><div class="label">Played</div><div class="value">1,640</div></div>
+              <div class="card"><div class="label">Never played</div><div class="value">360</div></div>
+              <div class="card delete"><div class="label">Delete candidates</div><div class="value">212</div><div class="detail">2.1 GB in known files</div></div>
+              <div class="card"><div class="label">Large songs 10 MB+</div><div class="value">148</div></div>
+            </div>
+            <div class="panel">
+              <div class="highlight">
+                <div class="art c1">PL</div>
+                <div><div class="sub">Most played song</div><div style="font-weight:600">Paper Lanterns</div><div class="sub">The Quiet Hours &middot; 94 plays</div></div>
+              </div>
+            </div>
+          </div>
+          <div class="tabs"><span class="on"><i></i>Home</span><span><i></i>Library</span><span><i></i>Spotify</span><span><i></i>Settings</span></div>
+        </div>
+        <p class="visually-hidden">Drawing of the Home screen: 2,000 songs, a played and never-played bar, and four cards for Played, Never played, Delete candidates and Large songs.</p>
+      </div>
+    </section>
+
+    <section class="feature flip" aria-labelledby="history-title">
+      <div>
+        <h2 id="history-title">Your play history, kept</h2>
+        <p>A music player can lose its play counts when its library is rebuilt. That happens with a new phone, a reinstall or cleared data.</p>
+        <p>Play Sift keeps its own copy of every song's plays. It notices when the player resets and carries the old plays forward, so every list shows the merged total.</p>
+        <p>A backup file is saved on your phone after every refresh and once a day. Copy it to a new phone to keep your history.</p>
+      </div>
+      <div class="phone-slot">
+        <div class="phone" aria-hidden="true">
+          <div class="screen">
+            <h3>Library</h3>
+            <div class="chips"><span class="chip on">Most played</span><span class="chip">Never played</span><span class="chip">Delete</span><span class="chip">Large</span></div>
+            <div class="group-header">12 plays &middot; 7 songs <span>Tap to open</span></div>
+            <div class="row"><div class="art c2">GH</div><div class="text"><div class="title">Glass Harbour</div><div class="artist">Ember &amp; Oak</div></div><div class="trail">41 plays</div></div>
+            <div class="row"><div class="art c3">NS</div><div class="text"><div class="title">Northern Static</div><div class="artist">Mira Vale</div></div><div class="trail">38 plays</div></div>
+            <div class="row"><div class="art c4">SR</div><div class="text"><div class="title">Slow River Home</div><div class="artist">The Quiet Hours</div></div><div class="trail">35 plays</div></div>
+            <div class="row"><div class="art c5">LB</div><div class="text"><div class="title">Low Blue Light</div><div class="artist">Ember &amp; Oak</div></div><div class="trail">29 plays</div></div>
+            <div class="spacer"></div>
+            <div class="note">Player reset noticed. Your earlier plays were carried forward.</div>
+          </div>
+          <div class="tabs"><span><i></i>Home</span><span class="on"><i></i>Library</span><span><i></i>Spotify</span><span><i></i>Settings</span></div>
+        </div>
+        <p class="visually-hidden">Drawing of the Library screen with filter chips, a group header reading 12 plays, 7 songs, and a list of songs with merged play counts.</p>
+      </div>
+    </section>
+
+    <section class="feature" aria-labelledby="spotify-title">
+      <div>
+        <h2 id="spotify-title">Send to Spotify</h2>
+        <p>Make a private Spotify playlist from your top played songs, everything you have played, the songs you tick or one of your player's playlists.</p>
+        <p>Songs are matched by title, artist and length. Close matches are shown to you to confirm or skip. Matches are remembered, so a second run only looks up what is new.</p>
+        <p>Sending runs in the background with a progress notification and a Cancel button. You can close the app.</p>
+        <p class="cost-line">1,850 already matched, 150 to look up, about 3 min</p>
+      </div>
+      <div class="phone-slot">
+        <div class="phone" aria-hidden="true">
+          <div class="screen">
+            <h3>Spotify</h3>
+            <div class="source">
+              <div class="opt on"><span class="radio"></span>Top played songs</div>
+              <div class="opt"><span class="radio"></span>Everything you have played</div>
+              <div class="opt"><span class="radio"></span>A player playlist</div>
+            </div>
+            <div class="note">1,850 already matched, 150 to look up, about 3 min</div>
+            <div class="btn filled">Send to Spotify</div>
+            <div class="panel">
+              <div class="sub">Looking up songs</div>
+              <div class="progress" style="margin:6px 0 4px"><i></i></div>
+              <div class="sub">1,850 of 2,000 matched</div>
+            </div>
+            <div class="panel">
+              <div class="sub">Close matches to confirm</div>
+              <div class="row"><div class="art c6">TM</div><div class="text"><div class="title">Tidewater Morning</div><div class="artist">Mira Vale</div></div><div class="trail">Add</div></div>
+            </div>
+            <div class="spacer"></div>
+          </div>
+          <div class="tabs"><span><i></i>Home</span><span><i></i>Library</span><span class="on"><i></i>Spotify</span><span><i></i>Settings</span></div>
+        </div>
+        <p class="visually-hidden">Drawing of the Spotify screen with a source choice, a line saying 1,850 already matched, 150 to look up, about 3 minutes, a progress bar and a close match to confirm.</p>
+      </div>
+    </section>
+
+    <section class="safety" aria-labelledby="safety-title">
+      <div>
+        <h2 id="safety-title">Clear space without regrets</h2>
+        <p>Nothing is deleted unless you tick it and confirm. Songs go to Android's own trash, where you can restore them for about 30 days.</p>
+        <p class="never">Songs shared with other entries, cue-sheet tracks and files on other storage are never removable from the app. They are listed with a reason.</p>
+      </div>
+      <ol class="steps">
+        <li><div><strong>Nothing is ticked by default</strong><span>You choose exactly what to remove.</span></div></li>
+        <li><div><strong>A confirmation shows the count and size</strong><span>For example, 2 songs and 18.4 MB, before anything happens.</span></div></li>
+        <li><div><strong>Android moves them to its trash</strong><span>Restore them any time in about 30 days.</span></div></li>
+      </ol>
+    </section>
+
+  </div>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <a class="github-link" href="https://github.com/issar13/play-sift">View the code on GitHub</a>
+    <p>A personal project. Not affiliated with any music player or with Spotify.</p>
+  </div>
+</footer>
+
+</body>
+</html>
