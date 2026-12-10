@@ -1,5 +1,7 @@
 # Play Sift
 
+See the showcase page: https://issar13.github.io/play-sift/
+
 Play Sift is an Android app for people who keep a big music library on their phone. It reads the play counts from your music player and shows you what you actually listen to, what you never play and what takes up the most space. Then it helps you clear out what you don't need, safely, with nothing deleted unless you tick it and confirm.
 
 ## What it does
